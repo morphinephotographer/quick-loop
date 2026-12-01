@@ -1,3 +1,9 @@
+# 0.2.6
+
+- Backspace/Delete and forward Delete move the current image to Trash in the RAW viewer and Finder Quick Look.
+- Confirmation can be suppressed and restored from the menu. Repeat key presses are ignored.
+- Preserve XMP sidecars, validate file identity after confirmation, and keep the current image on failure.
+
 # Changelog
 
 ## 0.2.5

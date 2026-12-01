@@ -51,7 +51,7 @@ for arch in arm64 x86_64; do
   /usr/bin/xcrun --sdk macosx swiftc -swift-version 6 -O -target "$arch-apple-macos$min_macos" \
     -Xlinker -dead_strip \
     -framework AppKit -framework ApplicationServices -framework CoreGraphics -framework CoreServices -framework ServiceManagement -framework ImageIO -framework QuartzCore -framework CoreImage \
-    Sources/Navigation.swift Sources/Rating.swift Sources/ShotInfo.swift Sources/Viewer.swift Sources/main.swift -o "$stage/QuickLookHelper-$arch"
+    Sources/Navigation.swift Sources/Rating.swift Sources/ShotInfo.swift Sources/Deletion.swift Sources/Viewer.swift Sources/main.swift -o "$stage/QuickLookHelper-$arch"
   /usr/bin/strip -x "$stage/QuickLookHelper-$arch"
   slices+=("$stage/QuickLookHelper-$arch")
 done
