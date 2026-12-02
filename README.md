@@ -100,3 +100,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 ## License
 
 [MIT](LICENSE) © 2026 Morphine
+
+### Deleting photos
+
+Press Backspace/Delete or forward Delete while viewing a photo in the RAW viewer or Finder Quick Look. Quick Loop moves only the current image to Trash, then selects the next image. XMP sidecars are kept. The confirmation offers **Don't ask again**; restore confirmations with **Confirm Before Deleting** in the menu. Holding the key does not delete additional images. If the volume cannot move the image to Trash, an error is shown; there is no permanent-delete fallback.
