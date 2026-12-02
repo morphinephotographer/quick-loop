@@ -3,5 +3,5 @@ set -euo pipefail
 cd "$(dirname "$0")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-/usr/bin/xcrun swiftc Sources/Navigation.swift Sources/Rating.swift Sources/ShotInfo.swift Tests/main.swift -o "$tmp/test"
+/usr/bin/xcrun swiftc Sources/Navigation.swift Sources/Rating.swift Sources/ShotInfo.swift Sources/Deletion.swift Tests/main.swift -o "$tmp/test"
 "$tmp/test"
