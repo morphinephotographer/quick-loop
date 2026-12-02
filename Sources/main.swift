@@ -35,7 +35,7 @@ private func axFileURL(_ element: AXUIElement, depth: Int, deadline: TimeInterva
 // (well under a millisecond when warm; no Apple event). Anything unusual —
 // several items, a text field, a folder, an unsupported file, a slow answer —
 // returns nil so Space goes to the system Quick Look unchanged.
-@MainActor private func finderSelectedViewerFile() -> URL? {
+@MainActor private func finderSelectedViewerFile(photos: Bool = false) -> URL? {
     guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == finderID else { return nil }
     let deadline = ProcessInfo.processInfo.systemUptime + 0.15
     let ax = AXUIElementCreateApplication(app.processIdentifier)
@@ -49,7 +49,7 @@ private func axFileURL(_ element: AXUIElement, depth: Int, deadline: TimeInterva
         ?? (axValue(focused, kAXSelectedRowsAttribute) as? [AXUIElement]) ?? []
     guard selected.count == 1, ProcessInfo.processInfo.systemUptime < deadline,
           let url = axFileURL(selected[0], depth: 3, deadline: deadline),
-          PhotoNavigation.isViewerName(url.lastPathComponent) else { return nil }
+          (photos ? PhotoNavigation.isPhoto(url) : PhotoNavigation.isViewerName(url.lastPathComponent)) else { return nil }
     var isDirectory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else { return nil }
     return url
@@ -256,6 +256,8 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
     private var viewerEnabled = true
     private var viewerItem: NSMenuItem!
     private var hideSidecarsItem: NSMenuItem!
+    private var confirmDeletionItem: NSMenuItem!
+    private var deletingPhoto = false
     private var overlayItems: [(NSMenuItem, String)] = []
     private var viewer: ViewerController?
     private var viewerClosedAt: TimeInterval = 0
@@ -362,6 +364,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         hideSidecarsItem = item("Hide XMP Files in Finder", #selector(toggleHideSidecars), in: menu)
         hideSidecarsItem.toolTip = "Rating sidecars stay next to the RAW (so Lightroom, Bridge and Capture One find them) but are hidden in Finder. ⌘⇧. in Finder shows them."
         hideSidecarsItem.indentationLevel = 1
+        confirmDeletionItem = item("Confirm Before Deleting", #selector(toggleDeletionConfirmation), in: menu)
         loginItem = item("Launch at Login", #selector(toggleLogin), in: menu)
         permissionsItem = item("Permissions", nil, in: menu)
         permissionsItem.submenu = permissions
@@ -465,6 +468,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         setIndicator(viewerItem, checked: viewerEnabled)
         viewerItem.isEnabled = enabled
         setIndicator(hideSidecarsItem, checked: prefs.bool(forKey: "hideSidecars"))
+        setIndicator(confirmDeletionItem, checked: !prefs.bool(forKey: PhotoDeletion.skipConfirmationKey))
         for (overlayItem, key) in overlayItems { setIndicator(overlayItem, checked: prefs.bool(forKey: key)) }
         let accessibilityGranted = AXIsProcessTrusted()
         let inputGranted = CGPreflightListenEventAccess()
@@ -591,6 +595,61 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
     @objc private func toggleHideSidecars() {
         prefs.set(!prefs.bool(forKey: "hideSidecars"), forKey: "hideSidecars")
         refreshMenu()
+    }
+
+    @objc private func toggleDeletionConfirmation() {
+        prefs.set(!prefs.bool(forKey: PhotoDeletion.skipConfirmationKey), forKey: PhotoDeletion.skipConfirmationKey)
+        refreshMenu()
+    }
+
+    // Delete is handled only with a single image selected and Quick Look open.
+    // Capture the target before showing a dialog; never reread a different file
+    // as the deletion target after confirmation.
+    private func interceptDelete(_ event: CGEvent) -> Bool {
+        guard viewer?.isKey != true,
+              event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty,
+              quickLookIsOpen(), let file = finderSelectedViewerFile(photos: true) else { return false }
+        if deletingPhoto || event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return true }
+        guard !busy, let target = try? PhotoTrashTarget(file) else { return true }
+        generation &+= 1
+        deletingPhoto = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.enabled, quickLookIsOpen(), finderSelectedViewerFile(photos: true) == target.url else {
+                    self.deletingPhoto = false
+                    return
+                }
+                PhotoDeletion.confirm(target, parent: nil) { [weak self] confirmed in
+                    guard let self else { return }
+                    guard confirmed else { self.deletingPhoto = false; return }
+                    self.worker.async { [weak self, cache = self.cache] in
+                        var next: URL?
+                        var failure: Error?
+                        do {
+                            cache.clear()
+                            next = try cache.next(near: target.url, direction: 1)
+                            try target.moveToTrash()
+                            cache.clear()
+                        } catch { failure = error }
+                        let result = next
+                        let problem = failure
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                guard let self else { return }
+                                self.deletingPhoto = false
+                                if let problem { PhotoDeletion.showError(problem); return }
+                                if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID,
+                                   let result, result != target.url {
+                                    self.revealInFinder(result, activate: false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return true
     }
 
     // MARK: Viewer
@@ -764,6 +823,8 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
               event.getIntegerValueField(.eventSourceUserData) != replayTag else { return false }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
         let blocked: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+        if key == 51 || key == 117 { return interceptDelete(event) }
+        if deletingPhoto, quickLookIsOpen(), (key == leftArrow || key == rightArrow || key == spaceKey) { return true }
         if key == spaceKey { generation &+= 1; return interceptSpace(event) }
         // Cancel an in-flight navigation on other input (including Escape).
         guard key == leftArrow || key == rightArrow else { generation &+= 1; return false }

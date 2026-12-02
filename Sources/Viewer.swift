@@ -401,6 +401,7 @@ final class ViewerPanel: NSPanel {
     private var neighbours: [String: (prev: URL?, next: URL?)] = [:]
     private var generation = 0
     private var pendingMove = false
+    private var deleting = false
     private var lastDirection = 1
     private var refineWork: DispatchWorkItem?
     private var syncWork: DispatchWorkItem?
@@ -607,7 +608,7 @@ final class ViewerPanel: NSPanel {
                         self.neighbours[step.path] = entry
                     }
                     if self.neighbours.count > 64 { self.neighbours = self.neighbours.filter { $0.key == self.current.path } }
-                    guard self.current == url else { return }
+                    guard self.current == url, !self.deleting else { return }
                     let wanted = [url] + [next, prev, ahead].compactMap { $0 ?? nil }
                     self.images.keep(wanted)
                     for file in wanted.dropFirst() { self.images.load(file) { _ in } }
@@ -650,6 +651,7 @@ final class ViewerPanel: NSPanel {
     }
 
     private func setRating(_ value: Int) {
+        guard !deleting else { return }
         let url = current
         let previous = ratings[url.path] ?? content.stars.rating
         ratings[url.path] = value
@@ -673,9 +675,58 @@ final class ViewerPanel: NSPanel {
         }
     }
 
+    // Serialize trash behind pending rating writes and folder scans. Old
+    // prefetch callbacks cannot repopulate navigation while deletion is active.
+    private func deleteCurrent() {
+        guard !deleting else { return }
+        let target: PhotoTrashTarget
+        do { target = try PhotoTrashTarget(current) }
+        catch { PhotoDeletion.showError(error, parent: window); return }
+        deleting = true
+        pendingMove = false
+        syncWork?.cancel()
+        PhotoDeletion.confirm(target, parent: window) { [weak self] confirmed in
+            guard let self else { return }
+            guard confirmed else { self.deleting = false; self.scheduleFinderSync(); return }
+            self.ratingQueue.async { [weak self] in
+                guard let self else { return }
+                self.listQueue.async { [weak self, folder = self.folder] in
+                    var next: URL?
+                    var failure: Error?
+                    do {
+                        folder.clear()
+                        next = try folder.next(near: target.url, direction: 1)
+                        try target.moveToTrash()
+                        folder.clear()
+                    } catch { failure = error }
+                    let result = next
+                    let problem = failure
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            self.deleting = false
+                            if let problem { PhotoDeletion.showError(problem, parent: self.window); return }
+                            guard self.current == target.url, self.window.isVisible else { return }
+                            self.neighbours.removeAll()
+                            self.images.clear()
+                            if let result, result != target.url {
+                                self.show(result)
+                                self.syncFinder(result)
+                            } else {
+                                // There is no surviving image to reveal in Finder.
+                                self.close(.replaced)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: Keys
 
     func handle(_ event: NSEvent) -> Bool {
+        if deleting { return true }
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if mods == .command, event.charactersIgnoringModifiers == "w" { close(); return true }
         if mods == .option, event.keyCode == 49 { toggleFill(); return true }
@@ -686,6 +737,9 @@ final class ViewerPanel: NSPanel {
         }
         guard mods.isEmpty else { return false }
         switch event.keyCode {
+        case 51, 117:
+            if !event.isARepeat { deleteCurrent() }
+            return true
         case 123, 126: move(-1); return true
         case 124, 125: move(1); return true
         case 49, 53:
