@@ -79,8 +79,16 @@ final class ViewerImages: @unchecked Sendable {
         waiting[key] = [completion]
         lock.unlock()
         queue.async { [self] in
-            lock.lock(); let stillWanted = wanted.contains(url.path); lock.unlock()
-            let box = stillWanted ? autoreleasepool { Self.decode(url, maxPixel: maxPixel, develop: develop) } : nil
+            lock.lock()
+            // Detach cancelled callbacks before a new request can join them.
+            guard wanted.contains(url.path) else {
+                let cancelled = waiting.removeValue(forKey: key) ?? []
+                lock.unlock()
+                cancelled.forEach { $0(nil) }
+                return
+            }
+            lock.unlock()
+            let box = autoreleasepool { Self.decode(url, maxPixel: maxPixel, develop: develop) }
             lock.lock()
             if let box, wanted.contains(url.path) { cache[url.path] = box }
             let callbacks = waiting.removeValue(forKey: key) ?? []
@@ -414,16 +422,23 @@ final class ViewerPanel: NSPanel {
     private let onClose: (URL, ViewerCloseReason) -> Void
     private var closeReason = ViewerCloseReason.user
     private let syncFinder: (URL) -> Void
+    private let trash: @Sendable (PhotoTrashTarget) throws -> Void
+    var displayedURL: URL? { shownInfo?.url }
+    var displayedRating: Int { content.stars.rating }
+    var hasPendingRating: Bool { !pendingRatings.isEmpty }
+    var isDeleting: Bool { deleting }
     private let openWithItem = NSToolbarItem.Identifier("openWith")
     private let shareItem = NSToolbarItem.Identifier("share")
     private var openWithButton: NSButton?
     private(set) var shownAt: [String: Double] = [:] // diagnostics: time to first image
 
-    init(file: URL, onClose: @escaping (URL, ViewerCloseReason) -> Void, syncFinder: @escaping (URL) -> Void) {
+    init?(file: URL, onClose: @escaping (URL, ViewerCloseReason) -> Void, syncFinder: @escaping (URL) -> Void,
+         trash: @escaping @Sendable (PhotoTrashTarget) throws -> Void = { try $0.moveToTrash() }) {
+        self.trash = trash
         current = file
         self.onClose = onClose
         self.syncFinder = syncFinder
-        let screen = NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return nil }
         let scale = screen.backingScaleFactor
         images = ViewerImages(maxPixel: Int(max(screen.frame.width, screen.frame.height) * scale))
         window = ViewerPanel(contentRect: Self.initialFrame(for: file, on: screen),
@@ -697,13 +712,13 @@ final class ViewerPanel: NSPanel {
             guard confirmed else { self.deleting = false; self.scheduleFinderSync(); return }
             self.ratingQueue.async { [weak self] in
                 guard let self else { return }
-                self.listQueue.async { [weak self, folder = self.folder] in
+                self.listQueue.async { [weak self, folder = self.folder, trash = self.trash] in
                     var next: URL?
                     var failure: Error?
                     do {
                         folder.clear()
                         next = try folder.next(near: target.url, direction: 1)
-                        try target.moveToTrash()
+                        try trash(target)
                         folder.clear()
                     } catch { failure = error }
                     let result = next

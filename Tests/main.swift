@@ -10,6 +10,36 @@ func check(_ condition: @autoclosure () throws -> Bool, _ label: String, line: I
     } catch { failed += 1; print("FAIL line \(line): \(label) threw \(error)") }
 }
 
+// Menu bar choice, including upgrades from versions without a style key.
+let suite = "QuickLoop.tests." + UUID().uuidString
+let settings = UserDefaults(suiteName: suite)!
+check(MenuBarIcon.selected(in: settings) == .loop, "default wordmark")
+settings.set("unknown", forKey: MenuBarIcon.key)
+check(MenuBarIcon.selected(in: settings) == .loop, "invalid preference fallback")
+settings.set(true, forKey: "menuBarHidden")
+for style in [MenuBarIcon.infinity, .loop] {
+    style.select(in: settings)
+    check(MenuBarIcon.selected(in: UserDefaults(suiteName: suite)!) == style, "remember icon selection")
+    check(settings.bool(forKey: "menuBarHidden"), "icon change preserves visibility")
+    let icon = style.image(resources: URL(fileURLWithPath: "Resources"))
+    check(icon.isTemplate, "system tint")
+    check(icon.size.width == (style == .loop ? 33 : 18) && icon.size.height == 18, "icon dimensions")
+}
+settings.removePersistentDomain(forName: suite)
+for scale in [1, 2] {
+    let n = 18 * scale
+    let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
+                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+    ctx.setFillColor(gray: 1, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: n, height: n))
+    ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+    MenuBarIcon.drawInfinity(in: ctx)
+    let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
+    func value(_ x: Int, _ y: Int) -> UInt8 { pixels[(y * scale) * n + x * scale] }
+    check(value(5,9) > 240 && value(13,9) > 240, "open infinity lobes")
+    check(value(9,9) < 80 && value(1,9) < 160 && value(17,9) < 160, "infinity crossing and ends")
+}
+
 // MARK: Pure navigation logic
 func url(_ name: String) -> URL { URL(fileURLWithPath: "/test/" + name) }
 let images = PhotoNavigation.sorted([url("IMG_10.CR3"), url("IMG_2.CR3"), url("IMG_1.CR3")])
@@ -236,6 +266,35 @@ for (ext, type) in [("JPEG", "public.jpeg"), ("png", "public.png"), ("tif", "pub
     let result = ViewerImages.decode(file, maxPixel: 256, develop: false)
     check(result?.image.width == 256 && result?.histogram != nil, "decode and histogram " + ext)
 }
+
+// Rapid navigation without a WindowServer. Drain every callback before
+// inspecting the cache, including cancelled and coalesced requests.
+let previews = ViewerImages(maxPixel: 128)
+let frames = ["image.JPEG", "image.png", "image.tif"].map { mixed.appendingPathComponent($0) }
+let pending = DispatchGroup()
+for i in 0..<120 {
+    let frame = frames[i % frames.count]
+    previews.keep([frame])
+    pending.enter()
+    previews.load(frame) { _ in pending.leave() }
+}
+check(pending.wait(timeout: .now() + 10) == .success, "all rapid preview requests completed")
+check(previews.cached(frames[2])?.image.width == 128, "last frame retained")
+check(frames.dropLast().allSatisfy { previews.cached($0) == nil }, "earlier frames evicted")
+previews.clear()
+check(frames.allSatisfy { previews.cached($0) == nil }, "no stale preview after clearing")
+let retryFrame = mixed.appendingPathComponent("retry.jpg")
+previews.keep([retryFrame])
+func requestPreview(_ file: URL) -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    previews.load(file) { _ in done.signal() }
+    return done.wait(timeout: .now() + 5) == .success
+}
+check(requestPreview(retryFrame) && previews.cached(retryFrame) == nil, "missing preview completes without caching")
+try Data([0xff, 0xd8, 0xff]).write(to: retryFrame)
+check(requestPreview(retryFrame) && previews.cached(retryFrame) == nil, "truncated JPEG does not poison cache")
+try Data(contentsOf: frames[0]).write(to: retryFrame)
+check(requestPreview(retryFrame) && previews.cached(retryFrame) != nil, "repaired JPEG loads at same path")
 
 // MARK: XMP ratings (Lightroom / Bridge / Capture One sidecars)
 let lightroomXMP = """

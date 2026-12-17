@@ -27,10 +27,10 @@ Cull photos in Finder on macOS. Browse a mixed folder in a loop, rate shots and 
 
 ## Install
 
-1. Download [QuickLoop-0.2.7-app.zip](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.7/QuickLoop-0.2.7-app.zip).
+1. Download [QuickLoop-0.2.8.dmg](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.8/QuickLoop-0.2.8.dmg).
 2. Drag **Quick Loop** to **Applications**.
 3. The app is not notarized by Apple, so the first launch is blocked. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, or Control-click the app and choose **Open**.
-4. Click the **loop** icon in the menu bar → **Permissions** and grant:
+4. Click the **Loop / ∞** icon in the menu bar → **Permissions** and grant:
    - **Accessibility** (required): reads the Finder selection and the arrow and Space keys.
    - **Finder** automation (required): moves the Finder selection.
    - **Input Monitoring**: only needed if macOS asks for it.
@@ -61,6 +61,7 @@ Press Backspace/Delete or forward Delete while viewing a photo in the Quick Loop
 - **Quick Loop Photo Viewer** — Turn off to use standard Quick Look.
   - **Show Histogram**, **Show Shooting Info**, **Show Rating**: the parts of the info panel. With the histogram and the info off, the stars sit alone in the corner.
   - **Hide XMP Files in Finder**: hide rating sidecars (on by default).
+- **Menu Bar Icon** — Choose the handwritten Loop or the compact Infinity (∞) symbol. The change takes effect immediately and is remembered.
 - **Launch at Login**, **Permissions**, **Hide Menu Bar Icon**, **Quit**.
 
 ## Ratings in other apps

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8
+
+- Switch between Loop and Infinity in Menu Bar Icon. The choice persists across launches.
+- Keep new preview requests separate from cancelled loads during rapid navigation.
+- Handle missing displays safely and add tests for icons, previews and viewer controls.
+
 ## 0.2.7
 
 - Space opens all supported photos in the viewer. Arrows and Trash use one mixed-format sequence.

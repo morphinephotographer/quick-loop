@@ -303,25 +303,18 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         #endif
     }
 
-    // The handwritten "loop" traced from the app icon with its entry and exit strokes (33 x 18 pt; the -16 file
-    // is the 1x bitmap, -32 the 2x one). Native template tinting adapts it to
-    // the current menu-bar appearance.
-    private func menuBarIcon() -> NSImage? {
-        var reps: [NSBitmapImageRep] = []
-        for name in ["MenuBarIcon-16", "MenuBarIcon-32"] {
-            if let url = Bundle.main.url(forResource: name, withExtension: "png"),
-               let data = try? Data(contentsOf: url),
-               let rep = NSBitmapImageRep(data: data) { reps.append(rep) }
-        }
-        let size = reps.first.map { NSSize(width: $0.pixelsWide, height: $0.pixelsHigh) } ?? .zero
-        let image = NSImage(size: size)
-        for rep in reps { rep.size = size; image.addRepresentation(rep) }
-        if image.representations.isEmpty {
-            return NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Quick Loop")
-        }
-        image.isTemplate = true
-        image.accessibilityDescription = "Quick Loop"
-        return image
+    private var iconItems: [(NSMenuItem, MenuBarIcon)] = []
+
+    @objc private func chooseIcon(_ sender: NSMenuItem) {
+        guard let style = iconItems.first(where: { $0.0 === sender })?.1 else { return }
+        style.select(in: prefs)
+        status.button?.image = style.image()
+        refreshIconSelection()
+    }
+
+    private func refreshIconSelection() {
+        let selected = MenuBarIcon.selected(in: prefs)
+        for (item, style) in iconItems { item.state = style == selected ? .on : .off }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -335,7 +328,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         // Variable length: the handwritten word is wider than a square item,
         // which would clip the entry stroke of the "l" and the tail of the "p".
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = menuBarIcon()
+        status.button?.image = MenuBarIcon.selected(in: prefs).image()
         status.button?.imagePosition = .imageOnly
         status.button?.toolTip = "Quick Loop"
         let menu = NSMenu(); menu.delegate = self
@@ -372,6 +365,14 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         inputItem = item("Input Monitoring", #selector(grantInputMonitoring), in: permissions)
         finderItem = item("Finder", #selector(connectFinder), in: permissions)
         menu.addItem(.separator())
+        let icons = NSMenu(title: "Menu Bar Icon")
+        item(icons.title, nil, in: menu).submenu = icons
+        for style in MenuBarIcon.allCases {
+            let choice = item(style.title, #selector(chooseIcon(_:)), in: icons)
+            choice.image = style.image()
+            iconItems.append((choice, style))
+        }
+        refreshIconSelection()
         _ = item("Hide Menu Bar Icon", #selector(hideMenuBarIcon), in: menu)
         let quitItem = item("Quit", #selector(quit), in: menu)
         quitItem.keyEquivalent = "q"
@@ -656,7 +657,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
 
     private func openViewer(_ file: URL) {
         viewer?.close(.replaced)
-        let controller = ViewerController(file: file, onClose: { [weak self] last, reason in
+        guard let controller = ViewerController(file: file, onClose: { [weak self] last, reason in
             guard let self else { return }
             self.viewer = nil
             self.viewerClosedAt = ProcessInfo.processInfo.systemUptime
@@ -666,7 +667,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
             case .replaced: break
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { malloc_zone_pressure_relief(nil, 0) }
-        }, syncFinder: { [weak self] url in self?.revealInFinder(url, activate: false) })
+        }, syncFinder: { [weak self] url in self?.revealInFinder(url, activate: false) }) else { return }
         viewer = controller
         controller.present()
     }
