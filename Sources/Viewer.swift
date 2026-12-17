@@ -28,7 +28,7 @@ final class ViewerImages: @unchecked Sendable {
     // so arrows to a prefetched photo show everything at once.
     static func decode(_ url: URL, maxPixel: Int, develop: Bool) -> ImageBox? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              var box = decodeImage(source, maxPixel: maxPixel, develop: develop) else { return nil }
+              var box = decodeImage(source, maxPixel: maxPixel, develop: develop || !PhotoNavigation.isRAW(url)) else { return nil }
         box.info = ShotInfo.read(source)
         box.histogram = Histogram(image: box.image)
         return box
@@ -126,7 +126,7 @@ final class SidecarHider: @unchecked Sendable {
             let modified = (try? FileManager.default.attributesOfItem(atPath: folder.path)[.modificationDate]) as? Date
             lock.lock(); let skip = modified != nil && done[folder.path] == modified; lock.unlock()
             guard !skip else { return }
-            XMPRating.hideSidecars(inFolder: folder) { PhotoNavigation.isPhotoName($0) || PhotoNavigation.isViewerName($0) }
+            XMPRating.hideSidecars(inFolder: folder) { PhotoNavigation.isPhotoName($0) }
             lock.lock(); done[folder.path] = modified; lock.unlock()
         }
     }
@@ -388,14 +388,14 @@ final class ViewerPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-// A Quick Look-like window for camera RAW files: neighbour prefetch for instant
+// A Quick Look-like window for photos: neighbour prefetch for instant
 // arrows, wrap-around within the folder, and XMP star ratings (0-5).
 @MainActor final class ViewerController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSSharingServicePickerToolbarItemDelegate {
     private let window: ViewerPanel
     private let content = ViewerContentView()
     private let images: ViewerImages
     private let listQueue = DispatchQueue(label: "quickloop.viewer.list", qos: .userInitiated)
-    private nonisolated let folder = FolderCache(accept: { PhotoNavigation.isViewerName($0) })
+    private nonisolated let folder = FolderCache()
     private let ratingQueue = DispatchQueue(label: "quickloop.viewer.rating", qos: .userInitiated)
     private(set) var current: URL
     private var neighbours: [String: (prev: URL?, next: URL?)] = [:]
@@ -405,6 +405,7 @@ final class ViewerPanel: NSPanel {
     private var lastDirection = 1
     private var refineWork: DispatchWorkItem?
     private var syncWork: DispatchWorkItem?
+    private var pendingRatings: [String: UUID] = [:]
     private var ratings: [String: Int] = [:]
     private var kelvins: [String: Int?] = [:]
     private var shownInfo: (url: URL, info: ShotInfo, histogram: Histogram?)?
@@ -538,7 +539,7 @@ final class ViewerPanel: NSPanel {
         if let known = kelvins[url.path] { info.kelvin = known }
         shownInfo = (url, info, box.histogram)
         content.showInfo(info, histogram: box.histogram)
-        guard kelvins[url.path] == nil, UserDefaults.standard.bool(forKey: OverlayStyle.infoKey) else { return }
+        guard PhotoNavigation.isRAW(url), kelvins[url.path] == nil, UserDefaults.standard.bool(forKey: OverlayStyle.infoKey) else { return }
         kelvinWork.run(key: url.path) { [weak self] in
             let kelvin = ShotInfo.asShotKelvin(url)
             DispatchQueue.main.async {
@@ -642,7 +643,7 @@ final class ViewerPanel: NSPanel {
             let value = XMPRating.read(for: url)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, self.ratings[url.path] == nil else { return }
                     self.ratings[url.path] = value
                     if self.current == url { self.content.stars.show(value) }
                 }
@@ -653,7 +654,8 @@ final class ViewerPanel: NSPanel {
     private func setRating(_ value: Int) {
         guard !deleting else { return }
         let url = current
-        let previous = ratings[url.path] ?? content.stars.rating
+        let request = UUID()
+        pendingRatings[url.path] = request
         ratings[url.path] = value
         content.stars.show(value)
         ratingQueue.async { [weak self] in
@@ -664,11 +666,16 @@ final class ViewerPanel: NSPanel {
                     ? "Read-only — not saved" : "Not saved"
                 NSLog("Quick Loop: rating not saved (%@).", String(describing: type(of: error)))
             }
+            // Only the last queued edit may change the displayed rating.
+            let saved = failure == nil ? value : XMPRating.read(for: url)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, let failure else { return }
-                    self.ratings[url.path] = previous
-                    if self.current == url { self.content.stars.show(previous) }
+                    guard let self, self.pendingRatings[url.path] == request else { return }
+                    self.pendingRatings[url.path] = nil
+                    guard let failure else { return }
+                    self.ratings[url.path] = saved
+                    guard self.current == url else { return }
+                    self.content.stars.show(saved)
                     self.content.stars.flash(failure)
                 }
             }
@@ -678,7 +685,7 @@ final class ViewerPanel: NSPanel {
     // Serialize trash behind pending rating writes and folder scans. Old
     // prefetch callbacks cannot repopulate navigation while deletion is active.
     private func deleteCurrent() {
-        guard !deleting else { return }
+        guard !deleting, shownInfo?.url == current else { return }
         let target: PhotoTrashTarget
         do { target = try PhotoTrashTarget(current) }
         catch { PhotoDeletion.showError(error, parent: window); return }

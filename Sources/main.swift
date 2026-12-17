@@ -35,7 +35,7 @@ private func axFileURL(_ element: AXUIElement, depth: Int, deadline: TimeInterva
 // (well under a millisecond when warm; no Apple event). Anything unusual —
 // several items, a text field, a folder, an unsupported file, a slow answer —
 // returns nil so Space goes to the system Quick Look unchanged.
-@MainActor private func finderSelectedViewerFile(photos: Bool = false) -> URL? {
+@MainActor private func finderSelectedViewerFile() -> URL? {
     guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == finderID else { return nil }
     let deadline = ProcessInfo.processInfo.systemUptime + 0.15
     let ax = AXUIElementCreateApplication(app.processIdentifier)
@@ -49,7 +49,7 @@ private func axFileURL(_ element: AXUIElement, depth: Int, deadline: TimeInterva
         ?? (axValue(focused, kAXSelectedRowsAttribute) as? [AXUIElement]) ?? []
     guard selected.count == 1, ProcessInfo.processInfo.systemUptime < deadline,
           let url = axFileURL(selected[0], depth: 3, deadline: deadline),
-          (photos ? PhotoNavigation.isPhoto(url) : PhotoNavigation.isViewerName(url.lastPathComponent)) else { return nil }
+          PhotoNavigation.isPhoto(url) else { return nil }
     var isDirectory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else { return nil }
     return url
@@ -352,8 +352,8 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         ])
         menu.addItem(.separator())
         enabledItem = item("Enabled", #selector(toggleEnabled), in: menu)
-        viewerItem = item("Quick Loop Viewer for RAW", #selector(toggleViewer), in: menu)
-        viewerItem.toolTip = "Space opens camera RAW files in the Quick Loop viewer with star ratings. Turn off to use the standard Quick Look."
+        viewerItem = item("Quick Loop Photo Viewer", #selector(toggleViewer), in: menu)
+        viewerItem.toolTip = "Space opens supported images in the Quick Loop viewer with star ratings. Turn off to use the standard Quick Look."
         for (title, key) in [("Show Histogram", OverlayStyle.histogramKey), ("Show Shooting Info", OverlayStyle.infoKey),
                              ("Show Rating", OverlayStyle.ratingKey)] {
             let overlayItem = item(title, #selector(toggleOverlay(_:)), in: menu)
@@ -362,7 +362,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
             overlayItems.append((overlayItem, key))
         }
         hideSidecarsItem = item("Hide XMP Files in Finder", #selector(toggleHideSidecars), in: menu)
-        hideSidecarsItem.toolTip = "Rating sidecars stay next to the RAW (so Lightroom, Bridge and Capture One find them) but are hidden in Finder. ⌘⇧. in Finder shows them."
+        hideSidecarsItem.toolTip = "Hide rating files in Finder without moving them. ⌘⇧. in Finder shows them."
         hideSidecarsItem.indentationLevel = 1
         confirmDeletionItem = item("Confirm Before Deleting", #selector(toggleDeletionConfirmation), in: menu)
         loginItem = item("Launch at Login", #selector(toggleLogin), in: menu)
@@ -608,7 +608,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
     private func interceptDelete(_ event: CGEvent) -> Bool {
         guard viewer?.isKey != true,
               event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty,
-              quickLookIsOpen(), let file = finderSelectedViewerFile(photos: true) else { return false }
+              quickLookIsOpen(), let file = finderSelectedViewerFile() else { return false }
         if deletingPhoto || event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return true }
         guard !busy, let target = try? PhotoTrashTarget(file) else { return true }
         generation &+= 1
@@ -616,7 +616,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                guard self.enabled, quickLookIsOpen(), finderSelectedViewerFile(photos: true) == target.url else {
+                guard self.enabled, quickLookIsOpen(), finderSelectedViewerFile() == target.url else {
                     self.deletingPhoto = false
                     return
                 }
@@ -861,7 +861,7 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         return true
     }
 
-    // Space on a single selected RAW in Finder opens the Quick Loop viewer.
+    // Space on a single selected image in Finder opens the Quick Loop viewer.
     // Everything else (Quick Look already open, other files, several files,
     // text editing, modifiers, key repeat) passes through to the system.
     private func interceptSpace(_ event: CGEvent) -> Bool {

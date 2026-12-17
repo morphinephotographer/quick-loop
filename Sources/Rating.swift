@@ -15,7 +15,11 @@ enum XMPRating {
     }
 
     static func sidecarURL(for file: URL) -> URL {
-        file.deletingPathExtension().appendingPathExtension("xmp")
+        // Preserve legacy RAW sidecars. A companion JPG or DNG must never
+        // overwrite the camera file's rating or development settings.
+        let base = PhotoNavigation.cameraRAW.contains(file.pathExtension.lowercased())
+            ? file.deletingPathExtension() : file
+        return base.appendingPathExtension("xmp")
     }
 
     // MARK: Parsing
@@ -152,6 +156,7 @@ enum XMPRating {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return 0 }
         var photoBases = Set<String>()
         for name in names where isPhoto(name) {
+            photoBases.insert(name.lowercased())
             photoBases.insert((name as NSString).deletingPathExtension.lowercased())
         }
         var count = 0

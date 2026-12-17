@@ -1,10 +1,17 @@
-# 0.2.6
+# Changelog
+
+## 0.2.7
+
+- Space opens all supported photos in the viewer. Arrows and Trash use one mixed-format sequence.
+- Keep camera RAW ratings in IMG.xmp and companion ratings in IMG.JPG.xmp or IMG.dng.xmp.
+
+- Ignore Delete until a preview is displayed and prevent stale XMP reads from replacing new ratings.
+
+## 0.2.6
 
 - Backspace/Delete and forward Delete move the current image to Trash in the RAW viewer and Finder Quick Look.
 - Confirmation can be suppressed and restored from the menu. Repeat key presses are ignored.
 - Preserve XMP sidecars, validate file identity after confirmation, and keep the current image on failure.
-
-# Changelog
 
 ## 0.2.5
 

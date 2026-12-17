@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-A small macOS menu bar app for photographers: endless ← / → browsing in Finder Quick Look, and a fast RAW viewer with star ratings that Lightroom, Bridge and Capture One understand.
+Cull photos in Finder on macOS. Browse a mixed folder in a loop, rate shots and move rejects to Trash.
 </p>
 
 <p align="center">
@@ -18,16 +18,16 @@ A small macOS menu bar app for photographers: endless ← / → browsing in Find
 
 ## Features
 
-- **Looping Quick Look.** In Finder, select a photo and press Space. ← / → move through every photo in the folder in name order, across icon rows, and wrap from the last to the first.
-- **RAW viewer.** Space on a camera RAW file opens the Quick Loop viewer instead of Quick Look. It looks and behaves like Quick Look: the camera's embedded preview appears immediately and neighbours are decoded ahead. Supports ARW, CR2, CR3, NEF, RAF, RW2, ORF, PEF, 3FR, IIQ and more.
-- **Star ratings.** Press 1–5 to rate and 0 to clear, or click the stars at the top right. Ratings go to standard XMP sidecars (`IMG_0001.CR3` → `IMG_0001.xmp`), which Lightroom Classic, Bridge, Camera Raw and Capture One read.
-- **Shooting info.** A see-through panel shows an RGB histogram, shutter, aperture, ISO and white balance in kelvin. Each part can be switched off in the menu.
-- **Tidy folders.** XMP sidecars stay next to the RAW files, where photo apps look for them, but are hidden in Finder.
+- **Folder order.** Photos appear in ascending name order. The last photo wraps to the first and vice versa.
+- **Photo viewer.** Press Space on a supported image. Arrows loop through the entire folder, including both files in RAW + JPEG pairs. Ratings for JPEG, DNG and other non-camera formats use separate files such as `IMG.JPG.xmp`. External editors may ignore these ratings.
+- **Star ratings.** Press 1–5 to rate and 0 to clear, or click the stars at the top right. Camera RAW ratings go to standard XMP sidecars (`IMG_0001.CR3` → `IMG_0001.xmp`), which Lightroom Classic, Bridge, Camera Raw and Capture One read.
+- **Shooting info.** Toggle the RGB histogram and available exposure data. Supported RAW files also show white balance in kelvin.
+- **Formats.** JPEG, HEIC/HEIF, PNG, TIFF, WebP, AVIF, GIF, BMP, PSD, JPEG 2000, JPEG XL, DNG, RAF, ARW, CR2, CR3, NEF, RW2, ORF, PEF, 3FR, IIQ…
 - **Private and light.** No network access, no telemetry, no third-party code, no private APIs. About 12 MB of memory when idle.
 
 ## Install
 
-1. Download `QuickLoop-<version>.dmg` (or the `-app.zip`) from [Releases](https://github.com/morphinephotographer/quick-loop/releases/latest).
+1. Download [QuickLoop-0.2.7-app.zip](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.7/QuickLoop-0.2.7-app.zip).
 2. Drag **Quick Loop** to **Applications**.
 3. The app is not notarized by Apple, so the first launch is blocked. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, or Control-click the app and choose **Open**.
 4. Click the **loop** icon in the menu bar → **Permissions** and grant:
@@ -42,23 +42,29 @@ The release build is ad-hoc signed. After an update, macOS may ask for the permi
 | Where | Key | Action |
 |---|---|---|
 | Finder Quick Look | ← / → | Previous / next photo in the folder, wrapping |
-| Finder | Space on a RAW | Open the Quick Loop viewer |
-| Viewer | ← → ↑ ↓ | Previous / next RAW |
+| Finder | Space on a photo | Open the Quick Loop viewer |
+| Viewer | ← → ↑ ↓ | Previous / next photo |
+| Quick Loop / Quick Look | Delete, Fn+Delete | Move only the current photo to Trash |
 | Viewer | 1 – 5, 0 | Set the rating, 0 clears it |
 | Viewer | Option-Space | Fill the screen |
 | Viewer | Space, Esc, ⌘W | Close and select the last photo in Finder |
 
 The viewer toolbar has **Open with …** and **Share**, as in Quick Look.
+### Deleting photos
+
+Press Backspace/Delete or forward Delete while viewing a photo in the Quick Loop viewer or Finder Quick Look. Quick Loop moves only the current image to Trash, then selects the next image. XMP sidecars are kept. The confirmation offers **Don't ask again**; restore confirmations with **Confirm Before Deleting** in the menu. Holding the key does not delete additional images. If the volume cannot move the image to Trash, an error is shown; there is no permanent-delete fallback.
+
 
 ### Menu
 
 - **Enabled**: switch Quick Loop on or off.
-- **Quick Loop Viewer for RAW**: when off, RAW files open in the standard Quick Look.
+- **Quick Loop Photo Viewer** — Turn off to use standard Quick Look.
   - **Show Histogram**, **Show Shooting Info**, **Show Rating**: the parts of the info panel. With the histogram and the info off, the stars sit alone in the corner.
   - **Hide XMP Files in Finder**: hide rating sidecars (on by default).
 - **Launch at Login**, **Permissions**, **Hide Menu Bar Icon**, **Quit**.
 
 ## Ratings in other apps
+The following instructions apply to camera RAW sidecars such as `IMG.xmp`.
 
 Only the rating value changes in an existing sidecar: develop settings, keywords and history are kept byte for byte, and the RAW file itself is never written.
 
@@ -79,7 +85,7 @@ The kelvin value is the as-shot colour temperature as the macOS RAW engine (the 
 - Order is Finder's *Name* sort, ascending. Other sort orders, groups, search results and Recents are not reproduced.
 - The Quick Look window is recognised by an accessibility attribute that Apple does not document. It may change in a future macOS.
 - When in doubt (several files selected, a text field, a folder, a slow answer), Quick Loop passes the key to Finder unchanged.
-- The histogram is of the camera's JPEG preview, as on the camera screen, not of the raw sensor data.
+- Preview availability depends on macOS ImageIO. The histogram represents the displayed preview. Delete is disabled in the viewer until the current image loads.
 
 ## Build from source
 
@@ -100,7 +106,3 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 ## License
 
 [MIT](LICENSE) © 2026 Morphine
-
-### Deleting photos
-
-Press Backspace/Delete or forward Delete while viewing a photo in the RAW viewer or Finder Quick Look. Quick Loop moves only the current image to Trash, then selects the next image. XMP sidecars are kept. The confirmation offers **Don't ask again**; restore confirmations with **Confirm Before Deleting** in the menu. Holding the key does not delete additional images. If the volume cannot move the image to Trash, an error is shown; there is no permanent-delete fallback.

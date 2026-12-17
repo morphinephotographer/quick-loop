@@ -1,25 +1,22 @@
 import Foundation
 
 enum PhotoNavigation {
-    static let extensions: Set<String> = [
-        "jpg", "jpeg", "jpe", "png", "heic", "heif", "tif", "tiff", "gif", "bmp", "webp", "avif", "psd", "dng",
-        "arw", "srf", "sr2", "crw", "cr2", "cr3", "nef", "nrw", "raf", "rw2", "raw", "rwl", "orf", "ori",
-        "pef", "ptx", "srw", "3fr", "fff", "iiq", "mos", "mrw", "x3f", "erf", "kdc", "dcr", "mef"
-    ]
     // A failed Finder request temporarily backs off, but never permanently
     // disables navigation merely because the UI permission check failed.
     static func canAttemptFinder(now: TimeInterval, retryAfter: TimeInterval) -> Bool {
         now >= retryAfter
     }
-    // Proprietary camera RAW formats opened in the Quick Loop viewer (ratings go to
-    // XMP sidecars). DNG, JPEG, HEIC, TIFF, PSD and others keep using Quick Look.
-    static let viewerExtensions: Set<String> = [
+    static let cameraRAW: Set<String> = [
         "arw", "srf", "sr2", "crw", "cr2", "cr3", "nef", "nrw", "raf", "rw2", "raw", "rwl", "orf", "ori",
         "pef", "ptx", "srw", "3fr", "fff", "iiq", "mos", "mrw", "x3f", "erf", "kdc", "dcr", "mef"
     ]
-    static func isViewerName(_ name: String) -> Bool {
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
-        return viewerExtensions.contains(name[name.index(after: dot)...].lowercased())
+    static let extensions = cameraRAW.union([
+        "jpg", "jpeg", "jpe", "jfif", "jp2", "jxl", "png", "heic", "heif", "tif", "tiff",
+        "gif", "bmp", "webp", "avif", "psd", "dng"
+    ])
+    static func isRAW(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return ext == "dng" || cameraRAW.contains(ext)
     }
     static func isPhoto(_ url: URL) -> Bool { isPhotoName(url.lastPathComponent) }
     static func isPhotoName(_ name: String) -> Bool {

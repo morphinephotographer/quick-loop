@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 // Minimal portable test runner: each check is counted; any failure exits non-zero.
 var passed = 0
@@ -180,15 +181,61 @@ let costBounded = FolderCache(maxCost: 1024)
 _ = try costBounded.next(near: large.appendingPathComponent("IMG_5.CR3"), direction: 1)
 check(costBounded.cachedCount == 0 && costBounded.isStreaming, "byte budget enforced")
 
-// Viewer folder filter: only proprietary RAW, JPEG pairs and DNG are skipped.
+// Finder and viewer share the same format filter and folder order.
 let mixed = tempFolder.appendingPathComponent("mixed")
 try fm.createDirectory(at: mixed, withIntermediateDirectories: true)
-for name in ["A.ARW", "A.JPG", "B.RAF", "C.dng", "D.NEF", "D.xmp"] { precondition(fm.createFile(atPath: mixed.appendingPathComponent(name).path, contents: Data())) }
-let rawOnly = FolderCache(accept: { PhotoNavigation.isViewerName($0) })
-check(try rawOnly.next(near: mixed.appendingPathComponent("A.ARW"), direction: 1)?.lastPathComponent == "B.RAF", "viewer skips JPEG of RAW+JPEG pair")
-check(try rawOnly.next(near: mixed.appendingPathComponent("B.RAF"), direction: 1)?.lastPathComponent == "D.NEF", "viewer skips DNG")
-check(try rawOnly.next(near: mixed.appendingPathComponent("D.NEF"), direction: 1)?.lastPathComponent == "A.ARW", "viewer wraps within RAW files")
-check(PhotoNavigation.isViewerName("x.RAF") && PhotoNavigation.isViewerName("x.cr3") && !PhotoNavigation.isViewerName("x.dng") && !PhotoNavigation.isViewerName("x.jpg") && !PhotoNavigation.isViewerName("x.xmp"), "viewer formats")
+let sequence = ["A.ARW", "A.JPG", "B.RAF", "C.dng", "D.NEF", "E.JpEg", "F.heic", "G.png"]
+for name in sequence + ["D.xmp", "A.JPG.xmp", "H.mov"] {
+    precondition(fm.createFile(atPath: mixed.appendingPathComponent(name).path, contents: Data()))
+}
+for cache in [FolderCache(), FolderCache(maxNames: 1)] {
+    for (i, name) in sequence.enumerated() {
+        let file = mixed.appendingPathComponent(name)
+        try PhotoTrashTarget(file).validate()
+        for d in [-1, 1] {
+            let expected = sequence[(i + d + sequence.count) % sequence.count]
+            check(try cache.next(near: file, direction: d)?.lastPathComponent == expected, "mixed folder \(name) to \(expected)")
+        }
+    }
+}
+// Each supported extension must appear once and be a valid trash target.
+let formats = tempFolder.appendingPathComponent("all-formats")
+try fm.createDirectory(at: formats, withIntermediateDirectories: true)
+for ext in PhotoNavigation.extensions {
+    let file = formats.appendingPathComponent("frame." + ext.uppercased())
+    try Data().write(to: file)
+    check((try? PhotoTrashTarget(file)) != nil, "trash target " + ext)
+}
+var foundFormats = Set<String>()
+try FolderCache.forEachPhoto(in: formats.path) { name in
+    foundFormats.insert((name as NSString).pathExtension.lowercased())
+}
+check(foundFormats == PhotoNavigation.extensions, "folder includes every supported extension")
+let broken = formats.appendingPathComponent("frame.JPG")
+check(ViewerImages.decode(broken, maxPixel: 256, develop: false) == nil, "empty JPEG has no preview")
+let pairRAW = mixed.appendingPathComponent("A.ARW")
+let pairJPG = mixed.appendingPathComponent("A.JPG")
+try fm.removeItem(at: mixed.appendingPathComponent("A.JPG.xmp"))
+try XMPRating.write(5, for: pairRAW)
+try XMPRating.write(2, for: pairJPG)
+check(XMPRating.read(for: pairRAW) == 5 && XMPRating.read(for: pairJPG) == 2, "independent pair ratings")
+XMPRating.hideSidecars(inFolder: mixed, isPhoto: PhotoNavigation.isPhotoName)
+check(XMPRating.isHidden(XMPRating.sidecarURL(for: pairJPG)), "JPEG rating hidden")
+try fm.removeItem(at: pairJPG)
+check(fm.fileExists(atPath: pairRAW.path) && XMPRating.read(for: pairRAW) == 5, "RAW survives JPEG removal")
+
+// Exercise the actual viewer decoder, including thumbnail scaling.
+let fixture = URL(fileURLWithPath: "Resources/AppIcon.png")
+let source = CGImageSourceCreateWithURL(fixture as CFURL, nil)!
+let pixels = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+for (ext, type) in [("JPEG", "public.jpeg"), ("png", "public.png"), ("tif", "public.tiff")] {
+    let file = mixed.appendingPathComponent("image." + ext)
+    let output = CGImageDestinationCreateWithURL(file as CFURL, type as CFString, 1, nil)!
+    CGImageDestinationAddImage(output, pixels, nil)
+    precondition(CGImageDestinationFinalize(output))
+    let result = ViewerImages.decode(file, maxPixel: 256, develop: false)
+    check(result?.image.width == 256 && result?.histogram != nil, "decode and histogram " + ext)
+}
 
 // MARK: XMP ratings (Lightroom / Bridge / Capture One sidecars)
 let lightroomXMP = """
@@ -356,7 +403,7 @@ for name in ["A.ARW", "A.xmp", "b.nef", "B.XMP", "C.DNG", "C.xmp", "notes.xmp", 
     precondition(fm.createFile(atPath: hideFolder.appendingPathComponent(name).path, contents: Data("x".utf8)))
 }
 let adobeDate = try fm.attributesOfItem(atPath: hideFolder.appendingPathComponent("A.xmp").path)[.modificationDate] as? Date
-let hiddenCount = XMPRating.hideSidecars(inFolder: hideFolder) { PhotoNavigation.isPhotoName($0) || PhotoNavigation.isViewerName($0) }
+let hiddenCount = XMPRating.hideSidecars(inFolder: hideFolder) { PhotoNavigation.isPhotoName($0) }
 check(hiddenCount == 3, "three photo sidecars hidden")
 check(["A.xmp", "B.XMP", "C.xmp"].allSatisfy { XMPRating.isHidden(hideFolder.appendingPathComponent($0)) }, "sidecars of ARW, NEF, DNG hidden (any case)")
 check(!XMPRating.isHidden(hideFolder.appendingPathComponent("notes.xmp")) && !XMPRating.isHidden(hideFolder.appendingPathComponent("D.xmp")), "unrelated XMP left visible")
