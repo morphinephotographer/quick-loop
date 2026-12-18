@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.14
+
+- Refresh navigation if the next photo disappears after prefetch.
+- Select multiple images or press Command-A in Finder, then press Space to cycle through selected photos only. Folders are skipped. A single selected image retains folder navigation.
+- Read the entire Finder selection before trying Accessibility, which may return only visible icons. Keep group selection intact on close.
+- Request keyboard events independently of mouse events and check the actual keyboard registration. Use Permissions to reconnect.
+- Keep deletion and wrap-around inside the selected group.
+
 ## 0.2.8
 
 - Switch between Loop and Infinity in Menu Bar Icon. The choice persists across launches.

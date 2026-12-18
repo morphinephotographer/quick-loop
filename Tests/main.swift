@@ -40,6 +40,12 @@ for scale in [1, 2] {
     check(value(9,9) < 80 && value(1,9) < 160 && value(17,9) < 160, "infinity crossing and ends")
 }
 
+check(KeyboardRegistration.mask == 1024, "request keyboard only")
+check(!KeyboardRegistration.accepts(10, enabled: true), "mouse-only live tap cannot receive Space")
+check(!KeyboardRegistration.accepts(1024, enabled: false), "disabled keyboard tap")
+check(KeyboardRegistration.accepts(1024, enabled: true), "enabled keyboard tap")
+check(KeyboardRegistration.accepts(1034, enabled: true), "combined tap with keyboard")
+
 // MARK: Pure navigation logic
 func url(_ name: String) -> URL { URL(fileURLWithPath: "/test/" + name) }
 let images = PhotoNavigation.sorted([url("IMG_10.CR3"), url("IMG_2.CR3"), url("IMG_1.CR3")])
@@ -114,6 +120,101 @@ let fm = FileManager.default
 let tempFolder = fm.temporaryDirectory.appendingPathComponent("QuickLoopTests-" + UUID().uuidString)
 try fm.createDirectory(at: tempFolder, withIntermediateDirectories: true)
 defer { try? fm.removeItem(at: tempFolder) }
+// Explicit Finder groups never expand to all photos in the directory.
+do {
+    let root = tempFolder.appendingPathComponent("selection", isDirectory: true)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    func file(_ name: String) -> URL { root.appendingPathComponent(name) }
+    let folder = file("album.jpg")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    let a = file("Кадр 2.JPEG"), b = file("Кадр 10.RAF"), c = file("Кадр 11.rw2")
+    let notes = file("notes.txt"), newline = file("a\nb.DNG")
+    for url in [a,b,c,notes,newline,file("Кадр 3.cr3"),file("album.jpg/inner.jpg")] {
+        try Data([1]).write(to: url)
+    }
+    let link = file("link.jpg")
+    try fm.createSymbolicLink(at: link, withDestinationURL: a)
+    func pick(_ files: [URL]) -> PhotoSelection? {
+        PhotoSelection(finderOutput: files.map(\.path).joined(separator: "\0"))
+    }
+    check(pick([folder,notes,link]) == nil, "no images: pass through to Quick Look")
+    check(pick([a])?.first == a, "Select All in a one-photo folder")
+    check(pick([a,folder])?.next(near: a, direction: 1) == a, "only one eligible photo stays scoped")
+    check(pick([notes,newline])?.first == newline, "newlines survive Finder transport")
+    check(PhotoSelection(finderOutput: "invalid\0" + a.path)?.first == a, "skip a malformed selection entry")
+    check(PhotoSelection(finderOutput: "") == nil, "empty Finder reply")
+    let raw = (1...1000).map { file("Frame \($0).RAF") }
+    for url in raw { try Data().write(to: url) }
+    for size in [2, 17, 80, 250, 1000] {
+        let input = Array(raw.prefix(size).reversed()) + [folder, notes, link, file("missing.RAF")]
+        let group = pick(input)
+        check(group?.count == size, "Select All keeps all \(size) RAW paths")
+        check(group?.first == raw[0], "natural first for \(size)")
+        check(group?.next(near: raw[0], direction: -1) == raw[size-1], "reverse wrap for \(size)")
+        check(group?.next(near: raw[size-1], direction: 1) == raw[0], "forward wrap for \(size)")
+        check((1..<size).allSatisfy { group?.next(near: raw[$0-1], direction: 1) == raw[$0] }, "all neighbours for \(size)")
+    }
+    let selected = pick([folder,c,notes,b,a,link,b])!
+    check(selected.count == 3 && selected.first == a, "filter mixed items, deduplicate and sort naturally")
+    let cache = FolderCache(selection: selected)
+    check(try cache.next(near: a, direction: 1) == b, "skip unselected RAW")
+    check(try cache.next(near: c, direction: 1) == a, "wrap forward within group")
+    check(try cache.next(near: a, direction: -1) == c, "wrap backward within group")
+    check(try cache.next(near: notes, direction: 1) == nil, "reject outside current")
+    try fm.removeItem(at: b)
+    cache.clear()
+    check(try cache.next(near: a, direction: 1) == c, "deletion preserves group")
+    try fm.removeItem(at: c)
+    check(try cache.next(near: a, direction: -1) == a, "one survivor")
+    try fm.removeItem(at: a)
+    check(try cache.next(near: a, direction: 1) == nil, "empty selection never opens unrelated photos")
+    check(cache.scans == 0, "no folder scans for selected photos")
+}
+
+// Regression: Finder's selection spans more than the visible icon grid.
+do {
+    let root = tempFolder.appendingPathComponent("Group stress", isDirectory: true)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let raw = (1...249).map { root.appendingPathComponent("IMG_\($0).RAF") }
+    let folder = root.appendingPathComponent("Album.RAF", isDirectory: true)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    let jpeg = root.appendingPathComponent("IMG_1.JPG")
+    let nested = folder.appendingPathComponent("hidden.JPG")
+    for f in raw + [jpeg, nested] { try Data([42]).write(to: f) }
+    let group = PhotoSelection(finderOutput: ([folder] + raw.reversed()).map(\.path).joined(separator: "\0"))!
+    check(group.count == 249, "250 selected items include exactly 249 photos")
+    let locked = FolderCache(selection: group)
+    var current = group.first
+    var valid = true
+    var index = 0
+    for step in 0..<10_000 {
+        let direction = step % 7 < 3 ? -1 : 1
+        index = (index + direction + raw.count) % raw.count
+        guard let next = try locked.next(near: current, direction: direction),
+              next == raw[index] else { valid = false; break }
+        current = next
+    }
+    check(valid && locked.scans == 0, "10k direction changes preserve selection and order")
+    for value in [5, 0, 4, 1, 3] {
+        try XMPRating.write(value, for: raw[0])
+        try XMPRating.write(5-value, for: jpeg)
+        check(XMPRating.read(for: raw[0]) == value && XMPRating.read(for: jpeg) == 5-value,
+              "independent companion ratings after group edits")
+    }
+    let target = try PhotoTrashTarget(raw[0])
+    try fm.moveItem(at: raw[0], to: root.appendingPathComponent("moved.RAF"))
+    try fm.createSymbolicLink(at: raw[0], withDestinationURL: jpeg)
+    check((try? target.validate()) == nil, "reject replacement by companion symlink")
+    check(try locked.next(near: raw.last!, direction: 1) == raw[1], "wrap skips replacement symlink")
+    try fm.removeItem(at: raw[1])
+    try fm.createDirectory(at: raw[1], withIntermediateDirectories: false)
+    check(try locked.next(near: raw.last!, direction: 1) == raw[2], "skip directory substituted during viewing")
+    check(try Data(contentsOf: jpeg) == Data([42]), "companion bytes preserved")
+    check(try Data(contentsOf: nested) == Data([42]), "nested photo unchanged")
+}
+
 func path(_ name: String) -> String { tempFolder.appendingPathComponent(name).path }
 func create(_ name: String) { precondition(fm.createFile(atPath: path(name), contents: Data())) }
 let cache = FolderCache()

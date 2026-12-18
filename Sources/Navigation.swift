@@ -1,4 +1,26 @@
 import Foundation
+import CoreGraphics
+
+enum KeyboardRegistration {
+    static let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
+
+    static func accepts(_ registered: CGEventMask, enabled: Bool) -> Bool {
+        enabled && registered & mask != 0
+    }
+
+    // A live Mach port alone does not guarantee delivery of keyboard events.
+    static func currentProcessHasKeys() -> Bool? {
+        var entries = [CGEventTapInformation](repeating: .init(), count: 256)
+        var count: UInt32 = 0
+        guard CGGetEventTapList(UInt32(entries.count), &entries, &count) == .success,
+              count > 0, count < entries.count else { return nil }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        return entries.prefix(Int(count)).contains {
+            $0.tappingProcess == pid && $0.options == .defaultTap &&
+            accepts($0.eventsOfInterest, enabled: $0.enabled)
+        }
+    }
+}
 
 enum PhotoNavigation {
     // A failed Finder request temporarily backs off, but never permanently
@@ -54,6 +76,47 @@ enum PhotoNavigation {
     }
 }
 
+// A selection is a fixed list, even when filtering leaves only one image.
+// Store paths rather than URL resource caches and never enumerate subfolders.
+struct PhotoSelection: Sendable {
+    private let paths: [String]
+    private let indices: [String: Int]
+    var first: URL { URL(fileURLWithPath: paths[0], isDirectory: false) }
+    var count: Int { paths.count }
+
+    private static func regular(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+    }
+
+    init?(finderOutput: String) {
+        let entries = finderOutput.split(separator: "\0", omittingEmptySubsequences: false)
+
+        var seen = Set<String>()
+        var files: [URL] = []
+        for entry in entries {
+            guard entry.first == "/" else { continue }
+            let path = String(entry)
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            guard PhotoNavigation.isPhoto(url), seen.insert(path).inserted,
+                  Self.regular(path) else { continue }
+            files.append(url)
+        }
+        guard !files.isEmpty else { return nil }
+        paths = PhotoNavigation.sorted(files).map(\.path)
+        indices = Dictionary(paths.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+    }
+
+    func next(near current: URL, direction: Int) -> URL? {
+        guard direction == 1 || direction == -1, var i = indices[current.path] else { return nil }
+        for _ in paths.indices {
+            i = (i + direction + paths.count) % paths.count
+            if Self.regular(paths[i]) { return URL(fileURLWithPath: paths[i], isDirectory: false) }
+        }
+        return nil
+    }
+}
+
 // Streaming nearest-neighbour search in natural order with wrap-around.
 // At most three comparisons per name, no sorting and no retained array.
 struct NeighbourScan {
@@ -99,12 +162,14 @@ final class FolderCache: @unchecked Sendable {
     private(set) var scans = 0
     var cachedCount: Int { names.count }
     var isStreaming: Bool { overflow }
+    private let selection: PhotoSelection?
     private let nameLimit: Int
     private let costLimit: Int
     private let accept: @Sendable (String) -> Bool
 
-    init(maxNames: Int = FolderCache.maxNames, maxCost: Int = FolderCache.maxCost,
+    init(selection: PhotoSelection? = nil, maxNames: Int = FolderCache.maxNames, maxCost: Int = FolderCache.maxCost,
          accept: @escaping @Sendable (String) -> Bool = { PhotoNavigation.isPhotoName($0) }) {
+        self.selection = selection
         nameLimit = maxNames
         costLimit = maxCost
         self.accept = accept
@@ -153,6 +218,7 @@ final class FolderCache: @unchecked Sendable {
 
     func next(near current: URL, direction: Int) throws -> URL? {
         guard direction == 1 || direction == -1 else { return nil }
+        if let selection { return selection.next(near: current, direction: direction) }
         let parentURL = current.deletingLastPathComponent().standardizedFileURL
         let parent = parentURL.path
         let selected = current.lastPathComponent

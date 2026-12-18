@@ -27,7 +27,7 @@ Cull photos in Finder on macOS. Browse a mixed folder in a loop, rate shots and 
 
 ## Install
 
-1. Download [QuickLoop-0.2.8.dmg](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.8/QuickLoop-0.2.8.dmg).
+1. Download [QuickLoop-0.2.14.dmg](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.14/QuickLoop-0.2.14.dmg).
 2. Drag **Quick Loop** to **Applications**.
 3. The app is not notarized by Apple, so the first launch is blocked. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, or Control-click the app and choose **Open**.
 4. Click the **Loop / ∞** icon in the menu bar → **Permissions** and grant:
@@ -47,7 +47,9 @@ The release build is ad-hoc signed. After an update, macOS may ask for the permi
 | Quick Loop / Quick Look | Delete, Fn+Delete | Move only the current photo to Trash |
 | Viewer | 1 – 5, 0 | Set the rating, 0 clears it |
 | Viewer | Option-Space | Fill the screen |
-| Viewer | Space, Esc, ⌘W | Close and select the last photo in Finder |
+| Viewer | Space, Esc, ⌘W | Close (a group stays selected) |
+
+Select multiple items (or press ⌘A), then press Space. The viewer loops through selected photos in natural filename order, skipping folders and other files. Closing preserves the group selection. With one file selected, arrows still browse the folder.
 
 The viewer toolbar has **Open with …** and **Share**, as in Quick Look.
 ### Deleting photos
@@ -85,7 +87,7 @@ The kelvin value is the as-shot colour temperature as the macOS RAW engine (the 
 
 - Order is Finder's *Name* sort, ascending. Other sort orders, groups, search results and Recents are not reproduced.
 - The Quick Look window is recognised by an accessibility attribute that Apple does not document. It may change in a future macOS.
-- When in doubt (several files selected, a text field, a folder, a slow answer), Quick Loop passes the key to Finder unchanged.
+- When in doubt (a text field, a folder, a slow answer), Quick Loop passes the key to Finder unchanged.
 - Preview availability depends on macOS ImageIO. The histogram represents the displayed preview. Delete is disabled in the viewer until the current image loads.
 
 ## Build from source

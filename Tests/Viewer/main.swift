@@ -72,7 +72,7 @@ import ImageIO
     waitFor("first again") { viewer.displayedURL == files[0] }
     for i in [1,2,3,0,3,2,1] {
         let code: UInt16 = (i == 3 && viewer.current == files[0]) || (i < 3 && viewer.current == files[i+1]) ? 126 : 125
-        expect("arrow", key(code))
+        expect("arrow to " + files[i].lastPathComponent, key(code))
         waitFor("display " + files[i].lastPathComponent) { viewer.displayedURL == files[i] }
     }
     expect("rate PNG", key(19,"2"))

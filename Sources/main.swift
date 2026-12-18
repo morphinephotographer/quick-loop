@@ -31,11 +31,56 @@ private func axFileURL(_ element: AXUIElement, depth: Int, deadline: TimeInterva
     return nil
 }
 
-// The single file selected in Finder's focused view, read through Accessibility
-// (well under a millisecond when warm; no Apple event). Anything unusual —
-// several items, a text field, a folder, an unsupported file, a slow answer —
-// returns nil so Space goes to the system Quick Look unchanged.
+// Run on the serial worker, never inside the keyboard tap. Finder's icon
+// view may expose only visible children, so query the selected array itself.
+private func selectedPaths(pid: pid_t) -> String? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    guard let focus = axValue(app, kAXFocusedUIElementAttribute),
+          CFGetTypeID(focus) == AXUIElementGetTypeID() else { return nil }
+    let view = focus as! AXUIElement
+    AXUIElementSetMessagingTimeout(view, 0.8)
+    let deadline = ProcessInfo.processInfo.systemUptime + 4
+    for key in ["AXSelectedChildren", kAXSelectedRowsAttribute] {
+        guard let items = axValue(view, key) as? [AXUIElement], items.count > 1 else { continue }
+        var paths = [String]()
+        paths.reserveCapacity(items.count)
+        for item in items {
+            guard ProcessInfo.processInfo.systemUptime < deadline,
+                  let url = axFileURL(item, depth: 3, deadline: deadline), url.isFileURL else { return nil }
+            paths.append(url.path)
+        }
+        return paths.joined(separator: "\0")
+    }
+    return nil
+}
+
+private enum FinderPick {
+    case single(URL)
+    case multiple
+}
+
 @MainActor private func finderSelectedViewerFile() -> URL? {
+    guard case .single(let url) = finderPick() else { return nil }
+    return url
+}
+
+// Focus checks are independent of AX's selection count. Finder can expose
+// only visible rows or no selected children at all while selecting a folder.
+@MainActor private func finderCanPreview() -> Bool {
+    guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == finderID else { return false }
+    let ax = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(ax, 0.08)
+    guard let value = axValue(ax, kAXFocusedUIElementAttribute),
+          CFGetTypeID(value) == AXUIElementGetTypeID() else { return true }
+    let focused = value as! AXUIElement
+    AXUIElementSetMessagingTimeout(focused, 0.05)
+    let role = axString(focused, kAXRoleAttribute)
+    return role != kAXTextFieldRole && role != kAXTextAreaRole && role != kAXComboBoxRole
+}
+
+// Only query the count on the event tap for large selections.
+@MainActor private func finderPick() -> FinderPick? {
     guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == finderID else { return nil }
     let deadline = ProcessInfo.processInfo.systemUptime + 0.15
     let ax = AXUIElementCreateApplication(app.processIdentifier)
@@ -45,14 +90,26 @@ private func axFileURL(_ element: AXUIElement, depth: Int, deadline: TimeInterva
     AXUIElementSetMessagingTimeout(focused, 0.05)
     let role = axString(focused, kAXRoleAttribute)
     if role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole { return nil }
-    let selected = (axValue(focused, "AXSelectedChildren") as? [AXUIElement])
-        ?? (axValue(focused, kAXSelectedRowsAttribute) as? [AXUIElement]) ?? []
+    var selected: [AXUIElement] = []
+    for key in ["AXSelectedChildren", kAXSelectedRowsAttribute] {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+        var count: CFIndex = 0
+        if AXUIElementGetAttributeValueCount(focused, key as CFString, &count) == .success {
+            if count > 1 { return .multiple }
+            if count == 0 { continue }
+        }
+        if let items = axValue(focused, key) as? [AXUIElement], !items.isEmpty {
+            if items.count > 1 { return .multiple }
+            selected = items
+            break
+        }
+    }
     guard selected.count == 1, ProcessInfo.processInfo.systemUptime < deadline,
           let url = axFileURL(selected[0], depth: 3, deadline: deadline),
           PhotoNavigation.isPhoto(url) else { return nil }
     var isDirectory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else { return nil }
-    return url
+    return .single(url)
 }
 
 private func axString(_ element: AXUIElement, _ attribute: String) -> String? {
@@ -116,6 +173,29 @@ private func script(_ source: String, args: [String] = [], timeout: TimeInterval
     if output.hasSuffix("\n") { output.removeLast() }
     return ScriptResult(ok: process.terminationStatus == 0, output: output)
 }
+
+// Finder's selection (sele) as alias list (alst), in one Apple event.
+// NUL separates even paths containing line breaks.
+private let multiSelectionScript = """
+with timeout of 5 seconds
+    tell application "Finder"
+        try
+            set picked to selection as «class alst»
+        on error
+            set picked to get selection
+        end try
+    end tell
+end timeout
+set paths to {}
+repeat with entry in picked
+    try
+        set filePath to POSIX path of ((contents of entry) as alias)
+        set end of paths to filePath
+    end try
+end repeat
+set AppleScript's text item delimiters to character id 0
+return paths as text
+"""
 
 private let selectionScript = """
 with timeout of 2 seconds
@@ -246,6 +326,16 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
     private var busySince: TimeInterval = 0
     private var requestID: UInt64 = 0
     private var generation: UInt64 = 0
+    private var selectAllGeneration: UInt64?
+    private var selectAllTime: TimeInterval = 0
+    private var keyboardStatus: NSMenuItem!
+
+    // Observe elapsed time only. Mouse taps must never mask a failed key tap.
+    private func clicked(since start: TimeInterval) -> Bool {
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < elapsed ||
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDown) < elapsed
+    }
     private var enabled = true
     private var permissionTimer: Timer?
     private var permissionDeadline = Date.distantPast
@@ -361,6 +451,8 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         loginItem = item("Launch at Login", #selector(toggleLogin), in: menu)
         permissionsItem = item("Permissions", nil, in: menu)
         permissionsItem.submenu = permissions
+        keyboardStatus = item("Keyboard", #selector(reconnectKeyboard), in: permissions)
+        keyboardStatus.toolTip = "Click to reconnect the keyboard after changing permissions."
         accessibilityItem = item("Accessibility", #selector(grantAccessibility), in: permissions)
         inputItem = item("Input Monitoring", #selector(grantInputMonitoring), in: permissions)
         finderItem = item("Finder", #selector(connectFinder), in: permissions)
@@ -456,10 +548,17 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
 
     private var tapHealthy: Bool {
         guard let tap else { return false }
-        return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap)
+        return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap) && KeyboardRegistration.currentProcessHasKeys() != false
     }
     private var finderGranted: Bool {
         finderState == .granted || (finderState == .unknown && lastFinderEventOK)
+    }
+
+    private func refreshKeyboardStatus() {
+        let live = tapHealthy
+        keyboardStatus.title = !enabled ? "Keyboard (disabled)" : live ? "Keyboard connected" : "Keyboard disconnected — Retry"
+        setIndicator(keyboardStatus, checked: live)
+        permissionsItem.title = enabled && !live ? "Permissions — Keyboard disconnected" : "Permissions"
     }
 
     private func refreshMenu() {
@@ -485,7 +584,9 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         case (false, .denied): finderItem.title = "Finder (denied)"
         default: finderItem.title = "Finder"
         }
-        let required = accessibilityGranted && (inputGranted || inputOptional || !enabled) && finderGranted && !authorizing
+        refreshKeyboardStatus()
+        let live = tapHealthy
+        let required = accessibilityGranted && (!enabled || live) && finderGranted && !authorizing
         setIndicator(permissionsItem, checked: required)
     }
     private func refreshLoginItem() {
@@ -655,21 +756,27 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
 
     // MARK: Viewer
 
-    private func openViewer(_ file: URL) {
+    private func openViewer(_ file: URL, selection: PhotoSelection? = nil) {
+        let grouped = selection != nil
         viewer?.close(.replaced)
-        guard let controller = ViewerController(file: file, onClose: { [weak self] last, reason in
+        guard let controller = ViewerController(file: file, selection: selection, onClose: { [weak self] last, reason in
             guard let self else { return }
             self.viewer = nil
             self.viewerClosedAt = ProcessInfo.processInfo.systemUptime
-            switch reason {
-            case .user: self.revealInFinder(last, activate: true)
-            case .otherApp, .disabled: self.revealInFinder(last, activate: false)
-            case .replaced: break
+            if !grouped {
+                switch reason {
+                case .user: self.revealInFinder(last, activate: true)
+                case .otherApp, .disabled: self.revealInFinder(last, activate: false)
+                case .replaced: break
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { malloc_zone_pressure_relief(nil, 0) }
-        }, syncFinder: { [weak self] url in self?.revealInFinder(url, activate: false) }) else { return }
+        }, syncFinder: { [weak self] url in
+            if !grouped { self?.revealInFinder(url, activate: false) }
+        }) else { return }
         viewer = controller
         controller.present()
+        prefs.set(selection?.count ?? 1, forKey: "lastViewerCount")
     }
 
     // Coalesced: only the newest request runs, so fast browsing never queues
@@ -789,17 +896,27 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         busy = false
     }
 
+    @objc private func reconnectKeyboard() {
+        removeTap()
+        installTap()
+        refreshMenu()
+        if enabled && !tapHealthy {
+            if !AXIsProcessTrusted() { grantAccessibility() }
+            else { grantInputMonitoring() }
+        }
+    }
+
     private func installTap() {
-        defer { updateRecoveryTimer() }
+        defer { updateRecoveryTimer(); if keyboardStatus != nil { refreshKeyboardStatus() } }
         guard enabled, AXIsProcessTrusted() else { removeTap(); return }
         if let tap {
             if CFMachPortIsValid(tap) {
                 if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
-                return
+                if tapHealthy { return }
             }
             removeTap()
         }
-        let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
+        let mask = KeyboardRegistration.mask
         guard let newTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
             options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, context in
                 guard let context else { return Unmanaged.passUnretained(event) }
@@ -824,9 +941,20 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
               event.getIntegerValueField(.eventSourceUserData) != replayTag else { return false }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
         let blocked: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+        let afterSelectAll = selectAllGeneration == generation && !clicked(since: selectAllTime)
+        selectAllGeneration = nil
+        // Let Finder perform Select All. Do not ask AX to enumerate its rows
+        // when the next key is Space, even if Finder has not painted them yet.
+        if key == 0, event.flags.intersection(blocked) == .maskCommand, viewerEnabled,
+           NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID {
+            generation &+= 1
+            selectAllTime = ProcessInfo.processInfo.systemUptime
+            selectAllGeneration = generation
+            return false
+        }
         if key == 51 || key == 117 { return interceptDelete(event) }
         if deletingPhoto, quickLookIsOpen(), (key == leftArrow || key == rightArrow || key == spaceKey) { return true }
-        if key == spaceKey { generation &+= 1; return interceptSpace(event) }
+        if key == spaceKey { generation &+= 1; return interceptSpace(event, afterSelectAll: afterSelectAll) }
         // Cancel an in-flight navigation on other input (including Escape).
         guard key == leftArrow || key == rightArrow else { generation &+= 1; return false }
         guard event.flags.intersection(blocked).isEmpty else { generation &+= 1; return false }
@@ -862,10 +990,33 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         return true
     }
 
-    // Space on a single selected image in Finder opens the Quick Loop viewer.
-    // Everything else (Quick Look already open, other files, several files,
-    // text editing, modifiers, key repeat) passes through to the system.
-    private func interceptSpace(_ event: CGEvent) -> Bool {
+    private func openGroup(token: UInt64) {
+        guard let finder = NSWorkspace.shared.frontmostApplication, finder.bundleIdentifier == finderID else { return }
+        let pid = finder.processIdentifier
+        let started = ProcessInfo.processInfo.systemUptime
+        worker.async { [weak self] in
+            guard DispatchQueue.main.sync(execute: { self?.generation == token }) else { return }
+            // Icon view virtualizes its children. Prefer the Finder selection,
+            // including offscreen files, even when AX returns a nonempty list.
+            let result = script(multiSelectionScript, timeout: 8)
+            let primary = result.ok ? PhotoSelection(finderOutput: result.output) : nil
+            let selection = primary ?? selectedPaths(pid: pid).flatMap { PhotoSelection(finderOutput: $0) }
+            let method = primary != nil ? "Finder" : "AX"
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.enabled, self.viewerEnabled, self.generation == token,
+                      !self.clicked(since: started), finderCanPreview(), !quickLookIsOpen() else { return }
+                self.prefs.set("\(method) • \(selection?.count ?? 0) photos", forKey: "lastSelectionStatus")
+                if let selection {
+                    self.openViewer(selection.first, selection: selection)
+                } else {
+                    self.viewer?.close(.replaced)
+                    self.replayKey(spaceKey)
+                }
+            }
+        }
+    }
+
+    private func interceptSpace(_ event: CGEvent, afterSelectAll: Bool) -> Bool {
         let repeating = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         // Holding Space: the first press closed the viewer; its repeats must not
         // open Quick Look right after.
@@ -876,17 +1027,27 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
               event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty,
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID,
               !quickLookIsOpen() else { return false }
-        guard let file = finderSelectedViewerFile() else {
+        if afterSelectAll {
+            guard finderCanPreview() else { return false }
+            openGroup(token: generation)
+            return true
+        }
+        guard let pick = finderPick() else {
             // Space on something else in Finder goes to Quick Look; the viewer
             // must not stay floating over it.
             if let open = viewer { DispatchQueue.main.async { MainActor.assumeIsolated { open.close(.replaced) } } }
             return false
         }
-        // Open after the tap returns so the event tap never waits on window setup.
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.openViewer(file) }
+        switch pick {
+        case .multiple:
+            openGroup(token: generation)
+            return true
+        case .single(let file):
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.openViewer(file) }
+            }
+            return true
         }
-        return true
     }
 
     private func isCurrent(_ token: UInt64) -> Bool {
@@ -939,6 +1100,10 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
         guard outcome.replay, enabled, generation == token, quickLookIsOpen() else { return }
         // Forward only the suppressed navigation key; never replay it into a
         // different foreground application or after Quick Look was closed.
+        replayKey(key)
+    }
+
+    private func replayKey(_ key: Int64) {
         for down in [true, false] {
             if let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: down) {
                 event.setIntegerValueField(.eventSourceUserData, value: replayTag)

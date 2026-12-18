@@ -403,7 +403,7 @@ final class ViewerPanel: NSPanel {
     private let content = ViewerContentView()
     private let images: ViewerImages
     private let listQueue = DispatchQueue(label: "quickloop.viewer.list", qos: .userInitiated)
-    private nonisolated let folder = FolderCache()
+    private nonisolated let folder: FolderCache
     private let ratingQueue = DispatchQueue(label: "quickloop.viewer.rating", qos: .userInitiated)
     private(set) var current: URL
     private var neighbours: [String: (prev: URL?, next: URL?)] = [:]
@@ -432,8 +432,9 @@ final class ViewerPanel: NSPanel {
     private var openWithButton: NSButton?
     private(set) var shownAt: [String: Double] = [:] // diagnostics: time to first image
 
-    init?(file: URL, onClose: @escaping (URL, ViewerCloseReason) -> Void, syncFinder: @escaping (URL) -> Void,
+    init?(file: URL, selection: PhotoSelection? = nil, onClose: @escaping (URL, ViewerCloseReason) -> Void, syncFinder: @escaping (URL) -> Void,
          trash: @escaping @Sendable (PhotoTrashTarget) throws -> Void = { try $0.moveToTrash() }) {
+        folder = FolderCache(selection: selection)
         self.trash = trash
         current = file
         self.onClose = onClose
@@ -608,15 +609,16 @@ final class ViewerPanel: NSPanel {
     }
 
     // Prefetch the photo after next in the direction of travel, plus one behind.
-    private func prefetch(from url: URL) {
+    private func prefetch(from url: URL, refresh: Bool = false) {
         let direction = lastDirection
         listQueue.async { [weak self, folder] in
+            if refresh { folder.clear() }
             let next = try? folder.next(near: url, direction: 1)
             let prev = try? folder.next(near: url, direction: -1)
             let ahead = (direction == 1 ? next : prev).flatMap { try? folder.next(near: $0, direction: direction) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, self.current == url, !self.deleting else { return }
                     self.neighbours[url.path] = (prev ?? nil, next ?? nil)
                     if let ahead, let step = (direction == 1 ? next : prev) {
                         var entry = self.neighbours[step.path] ?? (nil, nil)
@@ -624,20 +626,30 @@ final class ViewerPanel: NSPanel {
                         self.neighbours[step.path] = entry
                     }
                     if self.neighbours.count > 64 { self.neighbours = self.neighbours.filter { $0.key == self.current.path } }
-                    guard self.current == url, !self.deleting else { return }
                     let wanted = [url] + [next, prev, ahead].compactMap { $0 ?? nil }
                     self.images.keep(wanted)
                     for file in wanted.dropFirst() { self.images.load(file) { _ in } }
-                    if self.pendingMove { self.pendingMove = false; self.move(self.lastDirection) }
+                    if self.pendingMove { self.pendingMove = false; self.move(self.lastDirection, canRefresh: !refresh) }
                 }
             }
         }
     }
 
-    private func move(_ direction: Int) {
+    private func move(_ direction: Int, canRefresh: Bool = true) {
         lastDirection = direction
         guard let known = neighbours[current.path] else { pendingMove = true; return }
         guard let target = direction == 1 ? known.next : known.prev, target != current else { return }
+        // A prefetched neighbour can disappear before the next keystroke.
+        // Rebuild once from the current file, keeping the original selection.
+        var metadata = stat()
+        guard lstat(target.path, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
+            if canRefresh {
+                neighbours.removeAll()
+                pendingMove = true
+                prefetch(from: current, refresh: true)
+            }
+            return
+        }
         show(target)
     }
 
