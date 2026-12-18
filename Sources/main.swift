@@ -428,11 +428,14 @@ private func performNavigation(cache: FolderCache, direction: Int, stillCurrent:
             let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
             i.target = self; targetMenu.addItem(i); return i
         }
-        let header = item("Quick Loop", nil, in: menu)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let title = MenuHeader.title(version: version)
+        let header = item(title, nil, in: menu)
         header.isEnabled = false
-        header.attributedTitle = NSAttributedString(string: "Quick Loop", attributes: [
-            .font: NSFont.boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize)
-        ])
+        let label = NSMutableAttributedString(string: title)
+        label.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize),
+                           range: (title as NSString).range(of: "Quick Loop"))
+        header.attributedTitle = label
         menu.addItem(.separator())
         enabledItem = item("Enabled", #selector(toggleEnabled), in: menu)
         viewerItem = item("Quick Loop Photo Viewer", #selector(toggleViewer), in: menu)

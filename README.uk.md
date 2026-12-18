@@ -27,7 +27,7 @@
 
 ## Встановлення
 
-1. Завантажте [QuickLoop-0.2.14.dmg](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.14/QuickLoop-0.2.14.dmg).
+1. Завантажте [QuickLoop-0.2.15.dmg](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.15/QuickLoop-0.2.15.dmg).
 2. Перетягніть **Quick Loop** у **Програми**.
 3. Програма не нотаризована Apple, тому перший запуск блокується. Відкрийте **Системні параметри → Приватність і безпека**, прокрутіть униз і натисніть **Усе одно відкрити**, або клацніть по програмі з Control і виберіть **Відкрити**.
 4. Натисніть значок **Loop / ∞** у рядку меню → **Permissions** і надайте дозволи:

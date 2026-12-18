@@ -1,5 +1,13 @@
 import AppKit
 
+enum MenuHeader {
+    static func title(version: String?) -> String {
+        let value = version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = value.isEmpty ? "Quick Loop" : "Quick Loop \(value)"
+        return name + " · by Morphine"
+    }
+}
+
 enum MenuBarIcon: String, CaseIterable {
     case loop, infinity
     static let key = "menuBarIconStyle"

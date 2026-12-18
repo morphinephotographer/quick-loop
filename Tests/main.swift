@@ -13,6 +13,9 @@ func check(_ condition: @autoclosure () throws -> Bool, _ label: String, line: I
 // Menu bar choice, including upgrades from versions without a style key.
 let suite = "QuickLoop.tests." + UUID().uuidString
 let settings = UserDefaults(suiteName: suite)!
+check(MenuHeader.title(version: "1.2.3") == "Quick Loop 1.2.3 · by Morphine", "menu version and credit")
+check(MenuHeader.title(version: nil) == "Quick Loop · by Morphine", "missing menu version")
+check(MenuHeader.title(version: "  ") == MenuHeader.title(version: nil), "blank menu version")
 check(MenuBarIcon.selected(in: settings) == .loop, "default wordmark")
 settings.set("unknown", forKey: MenuBarIcon.key)
 check(MenuBarIcon.selected(in: settings) == .loop, "invalid preference fallback")

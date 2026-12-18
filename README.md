@@ -27,7 +27,7 @@ Cull photos in Finder on macOS. Browse a mixed folder in a loop, rate shots and 
 
 ## Install
 
-1. Download [QuickLoop-0.2.14.dmg](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.14/QuickLoop-0.2.14.dmg).
+1. Download [QuickLoop-0.2.15.dmg](https://github.com/morphinephotographer/quick-loop/releases/download/v0.2.15/QuickLoop-0.2.15.dmg).
 2. Drag **Quick Loop** to **Applications**.
 3. The app is not notarized by Apple, so the first launch is blocked. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, or Control-click the app and choose **Open**.
 4. Click the **Loop / ∞** icon in the menu bar → **Permissions** and grant:

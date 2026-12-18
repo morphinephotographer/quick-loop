@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.15
+
+- Show the app version and creator in the menu header.
+
 ## 0.2.14
 
 - Refresh navigation if the next photo disappears after prefetch.
